@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Aggregated Budget Summary Report</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Open Sans", "Helvetica Neue", sans-serif;
+            color: #333;
+            margin: 0;
+            padding: 20px;
+            background-color: #f8f8f8;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            box-sizing: border-box;
+            text-align: center;
+        }
+        .container {
+            background-color: #fff;
+            padding: 30px;
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+            max-width: 600px;
+            width: 100%;
+            text-align: center;
+        }
+        h2 {
+            color: #2c3e50;
+            margin-bottom: 20px;
+        }
+        p {
+            font-size: 1em;
+            color: #666;
+            margin-bottom: 25px;
+        }
+        button {
+            background-color: #27ae60;
+            color: white;
+            padding: 12px 25px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 1.1em;
+            transition: background-color .3s;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        button:hover {
+            background-color: #229954;
+        }
+        button:disabled {
+            background-color: #ccc;
+            cursor: not-allowed;
+        }
+        #status-message {
+            margin-top: 20px;
+            font-size: 0.9em;
+            color: #555;
+            min-height: 20px;
+        }
+    </style>
+    <!-- PDF-Lib & fontkit -->
+    <script src="https://unpkg.com/pdf-lib/dist/pdf-lib.min.js"></script>
+    <script src="https://unpkg.com/@pdf-lib/fontkit/dist/fontkit.umd.min.js"></script>
+    <!-- Grist Plugin API -->
+    <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+</head>
+<body>
+    <div class="container">
+        <h2>Aggregated Budget Summary</h2>
+        <p>This report generates a PDF summarizing the budgets for all competitive events and day conferences, grouped by region.</p>
+        <button id="downloadPdfButton">Download PDF Report</button>
+        <div id="status-message">Ready to generate.</div>
+    </div>
+
+<script>
+    // === Configuration ===
+    const { PDFDocument, rgb } = PDFLib;
+    const COMPETITIVE_EVENTS_TITLE = "Συγκεντρωτικός πίνακας Προϋπολογισμών ΑΓΩΝΙΣΤΙΚΩΝ ΔΙΟΡΓΑΝΩΣΕΩΝ της ΚΟΕ για SW & OWS 2025-26";
+    const DAY_CONFERENCE_TITLE = "Συγκεντρωτικός πίνακας Προϋπολογισμών ΠΕΡΙΦΕΡΕΙΑΚΩΝ ΗΜΕΡΙΔΩΝ ΚΟΕ για SW & OWS 2025-26";
+    const LOGO_URL = 'https://sportsledger.koe.org.gr/v/unknown/assets/koe_logo.png';
+
+    // --- Main Function to Generate the Report ---
+    async function generateReport() {
+        const button = document.getElementById('downloadPdfButton');
+        const status = document.getElementById('status-message');
+        
+        button.disabled = true;
+        status.textContent = 'Fetching data from Grist...';
+
+        try {
+            // 1. Fetch all necessary data
+            const allData = await fetchData();
+            if (!allData) {
+                throw new Error("Failed to fetch data. Check table permissions.");
+            }
+            
+            status.textContent = 'Processing data...';
+
+            // 2. Process and aggregate data
+            const { competitiveData, dayConferenceData } = processData(allData);
+
+            status.textContent = 'Generating PDF...';
+            
+            // 3. Draw the PDF
+            await drawPdf(competitiveData, dayConferenceData);
+
+            status.textContent = 'Report generated successfully.';
+        } catch (error) {
+            console.error('Report Generation Error:', error);
+            status.textContent = `Error: ${error.message}`;
+        } finally {
+            button.disabled = false;
+        }
+    }
+
+    // --- Data Fetching ---
+    async function fetchData() {
+        try {
+            const [
+                events,
+                expenses, expenseDetails,
+                revenues, revenueDetails,
+            ] = await Promise.all([
+                grist.docApi.fetchTable('Events'),
+                grist.docApi.fetchTable('Expenses'),
+                grist.docApi.fetchTable('ExpenseDetails'),
+                grist.docApi.fetchTable('Revenues'),
+                grist.docApi.fetchTable('RevenueDetails'),
+            ]);
+
+            const toRecs = (data) => {
+                if (!data || typeof data !== 'object' || Array.isArray(data)) return Array.isArray(data) ? data : [];
+                const cols = Object.keys(data), n = data[cols[0]]?.length || 0;
+                if (!n) return [];
+                const recs = [];
+                for (let i = 0; i < n; i++) {
+                    const rec = {};
+                    cols.forEach(c => rec[c] = data[c][i]);
+                    recs.push(rec);
+                }
+                return recs;
+            };
+
+            return {
+                events: toRecs(events),
+                expenses: toRecs(expenses),
+                expenseDetails: toRecs(expenseDetails),
+                revenues: toRecs(revenues),
+                revenueDetails: toRecs(revenueDetails),
+            };
+        } catch (err) {
+            console.error("Grist API Error:", err);
+            return null;
+        }
+    }
+
+    // --- Data Processing ---
+    function processData(allData) {
+        const { events, expenses, expenseDetails, revenues, revenueDetails } = allData;
+
+        // Create fast-lookup maps for details
+        const expenseDetailsByHeaderId = expenseDetails.reduce((acc, detail) => {
+            const headerId = Array.isArray(detail.Expense) ? detail.Expense[1] : detail.Expense;
+            if (!acc[headerId]) acc[headerId] = [];
+            acc[headerId].push(detail);
+            return acc;
+        }, {});
+
+        const revenueDetailsByHeaderId = revenueDetails.reduce((acc, detail) => {
+            const headerId = Array.isArray(detail.Revenue) ? detail.Revenue[1] : detail.Revenue;
+            if (!acc[headerId]) acc[headerId] = [];
+            acc[headerId].push(detail);
+            return acc;
+        }, {});
+        
+        // Calculate total budget per event
+        events.forEach(event => {
+            let totalExpenses = 0;
+            expenses.filter(h => (Array.isArray(h.Event) ? h.Event[1] : h.Event) === event.id)
+                .forEach(h => {
+                    const details = expenseDetailsByHeaderId[h.id] || [];
+                    details.forEach(d => {
+                        totalExpenses += d.Budget || 0;
+                    });
+                });
+            event.totalExpenses = totalExpenses;
+
+            let totalRevenues = 0;
+            revenues.filter(h => (Array.isArray(h.Event) ? h.Event[1] : h.Event) === event.id)
+                .forEach(h => {
+                    const details = revenueDetailsByHeaderId[h.id] || [];
+                    details.forEach(d => {
+                        totalRevenues += d.Budget || 0;
+                    });
+                });
+            event.totalRevenues = totalRevenues;
+        });
+
+        // Categorize events
+        const competitiveEvents = [];
+        const dayConferenceEvents = [];
+        events.forEach(event => {
+            // Assumption: Events with 'ΗΜΕΡΙΔΑ' in their 'LEVEL' field are day conferences.
+            if (event.LEVEL && typeof event.LEVEL === 'string' && event.LEVEL.includes('ΗΜΕΡΙΔΑ')) {
+                dayConferenceEvents.push(event);
+            } else {
+                competitiveEvents.push(event);
+            }
+        });
+        
+        // Helper to aggregate events by group
+        const aggregateByGroup = (eventList) => {
+            const groups = {};
+            const specialGroups = ['OWS', 'MASTERS']; // Groups to prioritize over region
+
+            eventList.forEach(event => {
+                let groupKey = specialGroups.find(sg => event.Sport === sg || event.Discipline === sg);
+                if (!groupKey) {
+                    groupKey = event.PERIF_CITY || 'Uncategorized';
+                }
+                
+                if (!groups[groupKey]) {
+                    groups[groupKey] = { name: groupKey, count: 0, income: 0, expenses: 0 };
+                }
+                groups[groupKey].count++;
+                groups[groupKey].income += event.totalRevenues;
+                groups[groupKey].expenses += event.totalExpenses;
+            });
+            return Object.values(groups).sort((a,b) => a.name.localeCompare(b.name));
+        };
+        
+        return {
+            competitiveData: aggregateByGroup(competitiveEvents),
+            dayConferenceData: aggregateByGroup(dayConferenceEvents),
+        };
+    }
+
+    // --- PDF Drawing ---
+    async function drawPdf(competitiveData, dayConferenceData) {
+        // This function will contain all the PDF-lib logic to draw the tables.
+        // It will be complex and will be built out in subsequent steps.
+        // For now, we'll just show an alert to confirm data processing worked.
+
+        const pdfDoc = await PDFDocument.create();
+        pdfDoc.registerFontkit(fontkit);
+
+        const [rBuf, bBuf] = await Promise.all([
+            fetch('https://pdf-lib.js.org/assets/ubuntu/Ubuntu-R.ttf').then(r => r.arrayBuffer()),
+            fetch('https://pdf-lib.js.org/assets/ubuntu/Ubuntu-B.ttf').then(r => r.arrayBuffer()),
+        ]);
+        const regularFont = await pdfDoc.embedFont(rBuf);
+        const boldFont = await pdfDoc.embedFont(bBuf);
+
+        let page = pdfDoc.addPage();
+        const { width, height } = page.getSize();
+        let y = height - 50;
+
+        // Placeholder text
+        page.drawText('Summary Report', { x: 50, y, font: boldFont, size: 24 });
+        y -= 30;
+
+        // This is a placeholder. The full table drawing logic will be implemented next.
+        const drawTable = (title, data, font, startY) => {
+            page.drawText(title, { x: 50, y: startY, font, size: 14 });
+            startY -= 20;
+            data.forEach(row => {
+                if (startY < 50) {
+                    page = pdfDoc.addPage();
+                    startY = height - 50;
+                }
+                const text = `${row.name}: ${row.count} events, Income: ${fmtCurr(row.income)}, Expenses: ${fmtCurr(row.expenses)}`;
+                page.drawText(text, { x: 50, y: startY, font, size: 10 });
+                startY -= 15;
+            });
+            return startY;
+        };
+
+        y = drawTable(COMPETITIVE_EVENTS_TITLE, competitiveData, boldFont, y);
+        y -= 20;
+        y = drawTable(DAY_CONFERENCE_TITLE, dayConferenceData, boldFont, y);
+        
+        // Save and download the PDF
+        const pdfBytes = await pdfDoc.save();
+        const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'Aggregated_Summary_Report.pdf';
+        a.click();
+        URL.revokeObjectURL(url);
+        
+        console.log("PDF generation placeholder executed.");
+        console.log("Competitive Data:", competitiveData);
+        console.log("Day Conference Data:", dayConferenceData);
+    }
+
+    // Format currency helper
+    const fmtCurr = amount => (amount || 0).toLocaleString('el-GR', { style: 'currency', currency: 'EUR' });
+
+
+    // --- Initialization ---
+    document.getElementById('downloadPdfButton').addEventListener('click', generateReport);
+
+    grist.ready({
+        requiredAccess: 'full',
+        // We don't bind to a single record, so no 'columns' or 'onRecord' needed.
+    });
+
+</script>
+</body>
+</html>
